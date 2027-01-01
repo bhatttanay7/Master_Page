@@ -1,15 +1,10 @@
-# Dependencies
 node_modules/
 **/node_modules/
-
-# Environment files and secrets
 .env
 **/.env
 .env.*
 **/.env.*
 !**/.env.example
-
-# Generated builds and logs
 dist/
 **/dist/
 *.log

@@ -3,47 +3,44 @@
 ## Render deployment
 
 The root `render.yaml` deploys the Express API and Vite frontend together as one
-Render Web Service. It expects the Render service to use the repository root.
-The build installs the backend and frontend dependencies and builds
-`frontend/dist`; Express serves that build and the `/api` endpoints from the
-same service.
+Render Web Service. Create a Render Blueprint from this repository's `main`
+branch and leave the root directory unset. Render builds `frontend/dist`, and
+Express serves the frontend and `/api` from the same service.
 
-Create a Render Blueprint from this repository's default branch and apply the
-`restro-control-room` service. Leave the root directory unset so Render uses the
-repository root.
+When prompted, set `DATABASE_URL` to the Neon connection string. The blueprint
+sets `PGSSL=true` and generates `JWT_SECRET`; Render supplies `PORT`. Do not
+commit connection strings or `.env` files.
 
-Render will prompt for `DATABASE_URL`. Set it to the Neon connection string in
-Render's environment settings; do not add the connection string to this
-repository or `render.yaml`. The blueprint generates `JWT_SECRET` and enables
-PostgreSQL SSL.
+## Copy local `restro_db` data to Neon
 
-## PostgreSQL / Neon
-
-No new Neon project is required. For clean separation, create a dedicated
-database such as `restro_db` in your existing Neon project and set the Render
-service's `DATABASE_URL` to its connection string. You can reuse an existing
-database if you intentionally want Restro data there, but back it up first.
-Never commit connection strings or `.env` files.
-
-After creating the Render service and setting `DATABASE_URL`, run this migration
-once against the Restro database, either in the Neon SQL Editor or from the
-Render Shell:
+The local `backend/.env` should keep the Neon URL in `DATABASE_URL`. From
+PowerShell at the repository root, enter the local `restro_db` connection URL
+at the secure prompt and run the transfer:
 
 ```powershell
-npm run db:init --prefix backend
+$sourceUrl = Read-Host "Local restro_db connection URL" -AsSecureString
+$env:SOURCE_DATABASE_URL = [System.Net.NetworkCredential]::new("", $sourceUrl).Password
+npm.cmd --prefix backend run db:transfer
+Remove-Item Env:SOURCE_DATABASE_URL
 ```
 
-The `render.yaml` configures `PGSSL=true` for Neon and generates a
-`JWT_SECRET`. Render supplies `PORT`. The frontend uses `/api` in production, so
-no separate `VITE_API_URL` is needed for this single-service deployment.
+The transfer creates the schema in Neon and replaces the four Restro master
+tables there with the local source rows in one transaction. It truncates those
+tables in the target, so use a dedicated empty Neon database or back it up
+first. The source and target URLs must be different. The root `.gitignore`
+ignores `.env` files throughout the project.
 
-After the initial deployment, push updates to the connected branch and let the
-same Render service deploy them. You do not need another service or database
-for ordinary code changes.
+If you do not need to copy local rows and only want the schema and starter data,
+run `npm.cmd --prefix backend run db:init` with the Neon `DATABASE_URL`
+configured.
+
+After the initial Render deployment, push code changes to `main`; the same
+Render service can deploy them. You do not need a new service or database for
+ordinary updates.
 
 ## Local development
 
-Install the frontend and backend dependencies in their respective folders.
-Start the API from `backend` with `npm run dev`, then start the frontend from
-`frontend` with `npm run dev`. Set the database connection and JWT secret in
+Install dependencies in the `backend` and `frontend` folders. Start the API
+from `backend` with `npm run dev`, then start the frontend from `frontend` with
+`npm run dev`. Configure the local PostgreSQL URL and JWT secret in
 `backend/.env`; see `backend/.env.example`.

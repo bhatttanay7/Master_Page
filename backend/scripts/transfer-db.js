@@ -4,11 +4,12 @@ require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const { Pool } = require("pg");
 
-const sourceUrl = process.env.SOURCE_DATABASE_URL || process.env.DATABASE_URL;
-const targetUrl = process.env.TARGET_DATABASE_URL || process.env.NEON_DATABASE_URL;
+const sourceUrl = process.env.SOURCE_DATABASE_URL;
+const targetUrl = process.env.TARGET_DATABASE_URL || process.env.NEON_DATABASE_URL || process.env.DATABASE_URL;
 
-if (!sourceUrl) throw new Error("SOURCE_DATABASE_URL or DATABASE_URL must be configured.");
+if (!sourceUrl) throw new Error("SOURCE_DATABASE_URL must be configured with the local restro_db connection URL.");
 if (!targetUrl) throw new Error("TARGET_DATABASE_URL or NEON_DATABASE_URL must be configured.");
+if (sourceUrl === targetUrl) throw new Error("Source and target database URLs must be different.");
 
 const sslFor = (url) => /sslmode=(require|verify-full)|\.neon\.tech/i.test(url)
   ? { rejectUnauthorized: false }
@@ -26,36 +27,41 @@ const tables = [
 async function transferDatabase() {
   const migrationPath = path.join(__dirname, "..", "migrations", "001_dynamic_masters.sql");
   const migration = fs.readFileSync(migrationPath, "utf8");
-  await target.query(migration);
+  const client = await target.connect();
+  const transferred = [];
+  try {
+    await client.query("BEGIN");
+    await client.query(migration);
 
-  for (const table of tables) {
-    const { rows } = await source.query(`SELECT * FROM ${table}`);
-    if (!rows.length) continue;
-
-    const client = await target.connect();
-    try {
-      await client.query("BEGIN");
+    for (const table of tables) {
+      const { rows } = await source.query(`SELECT * FROM ${table}`);
       await client.query(`TRUNCATE TABLE ${table} RESTART IDENTITY CASCADE`);
-      const columns = Object.keys(rows[0]);
-      const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
-      for (const row of rows) {
+      if (rows.length) {
+        const columns = Object.keys(rows[0]);
+        const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
+        for (const row of rows) {
+          await client.query(
+            `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`,
+            columns.map((column) => row[column]),
+          );
+        }
         await client.query(
-          `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`,
-          columns.map((column) => row[column]),
+          `SELECT setval(pg_get_serial_sequence($1, 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM ${table}`,
+          [table],
         );
       }
-      await client.query(
-        `SELECT setval(pg_get_serial_sequence($1, 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM ${table}`,
-        [table],
-      );
-      await client.query("COMMIT");
-      console.log(`Transferred ${rows.length} rows to ${table}`);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+      transferred.push({ table, count: rows.length });
     }
+
+    await client.query("COMMIT");
+    for (const { table, count } of transferred) {
+      console.log(`Transferred ${count} rows to ${table}`);
+    }
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
